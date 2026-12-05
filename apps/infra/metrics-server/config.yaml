@@ -1,0 +1,9 @@
+---
+# Application metadata consumed by argocd/apps-set.yaml (git files generator).
+namespace: kube-system
+syncWave: "1"
+createNamespace: false
+# Auto-sync: stateless, and Renovate's standard lane automerges its updates,
+# so without it a merged bump never deploys. A failed sync or degraded health
+# still alerts on ntfy topic alerts.
+autoSync: true

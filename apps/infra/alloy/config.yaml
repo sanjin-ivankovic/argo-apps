@@ -1,0 +1,11 @@
+---
+# Application metadata consumed by argocd/apps-set.yaml (git files generator).
+# Shares the monitoring namespace (privileged Pod Security, created by
+# kube-prometheus-stack); Loki (apps/infra/loki) must be running first.
+namespace: monitoring
+syncWave: "3"
+createNamespace: false
+# Auto-sync: stateless, and Renovate's standard lane automerges its updates,
+# so without it a merged bump never deploys. A failed sync or degraded health
+# still alerts on ntfy topic alerts.
+autoSync: true
