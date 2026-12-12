@@ -1,0 +1,15 @@
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: rancher-pre-upgrade
+  namespace: cattle-system
+spec:
+  template:
+    spec:
+      containers:
+        - name: rancher-pre-upgrade
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi

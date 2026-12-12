@@ -1,0 +1,23 @@
+---
+hostname: rancher.example.com
+
+# Traefik IngressRoute in ingress/; the chart renders neither Ingress nor
+# Gateway.
+networkExposure:
+  type: none
+ingress:
+  enabled: false
+tls: external
+
+replicas: 1
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 1536Mi
+
+# The post-delete hook Job runs only under ArgoCD's post-delete finalizer,
+# which ApplicationSet-generated Applications do not carry. Removal follows
+# the README runbook instead.
+postDelete:
+  enabled: false

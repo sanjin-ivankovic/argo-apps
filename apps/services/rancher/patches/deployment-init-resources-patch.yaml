@@ -1,0 +1,15 @@
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rancher
+  namespace: cattle-system
+spec:
+  template:
+    spec:
+      initContainers:
+        - name: rancher-charts-copy
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi

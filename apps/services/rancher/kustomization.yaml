@@ -1,0 +1,29 @@
+---
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: cattle-system
+
+helmCharts:
+  # The chart's kubeVersion caps the Kubernetes minor (2.16.x: < 1.38).
+  # Check it before a Talos Kubernetes minor upgrade: on a newer minor the
+  # chart refuses to render and this app cannot sync.
+  - name: rancher
+    repo: https://releases.rancher.com/server-charts/stable
+    version: 2.16.0
+    releaseName: rancher
+    namespace: cattle-system
+    valuesFile: values.yaml
+
+resources:
+  - ingress/ingressroute.yaml
+
+patches:
+  - path: patches/deployment-init-resources-patch.yaml
+    target:
+      kind: Deployment
+      name: rancher
+  - path: patches/pre-upgrade-job-patch.yaml
+    target:
+      kind: Job
+      name: rancher-pre-upgrade

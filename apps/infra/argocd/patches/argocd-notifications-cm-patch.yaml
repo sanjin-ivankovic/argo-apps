@@ -1,0 +1,68 @@
+---
+# Application events to ntfy: failures to topic alerts, apps waiting for a
+# manual sync to topic deploys. A trigger without oncePer fires once each
+# time its condition turns true; oncePer on sync.revision would re-fire on
+# every commit to this repo, since every app shares it.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argocd-notifications-cm
+  namespace: argocd
+data:
+  context: |
+    argocdUrl: https://argo.example.com
+
+  # ntfy's JSON publish takes the topic in the body. $ntfy-token is the key
+  # of argocd-notifications-secret (ntfy user argocd).
+  service.webhook.ntfy: |
+    url: http://ntfy.ntfy.svc.cluster.local
+    headers:
+      - name: Authorization
+        value: Bearer $ntfy-token
+      - name: Content-Type
+        value: application/json
+
+  # Bodies go through text/template with Sprig; toJson escapes the free text.
+  template.app-sync-failed: |
+    webhook:
+      ntfy:
+        method: POST
+        body: |
+          {"topic": "alerts", "priority": 4, "tags": ["x"],
+           "title": {{ printf "ArgoCD: %s sync %s" .app.metadata.name .app.status.operationState.phase | toJson }},
+           "message": {{ .app.status.operationState.message | default "no message" | toJson }},
+           "click": {{ printf "%s/applications/argocd/%s" .context.argocdUrl .app.metadata.name | toJson }}}
+  template.app-health-degraded: |
+    webhook:
+      ntfy:
+        method: POST
+        body: |
+          {"topic": "alerts", "priority": 4, "tags": ["warning"],
+           "title": {{ printf "ArgoCD: %s degraded" .app.metadata.name | toJson }},
+           "message": {{ .app.status.health.message | default "health is Degraded" | toJson }},
+           "click": {{ printf "%s/applications/argocd/%s" .context.argocdUrl .app.metadata.name | toJson }}}
+  template.app-needs-sync: |
+    webhook:
+      ntfy:
+        method: POST
+        body: |
+          {"topic": "deploys", "priority": 3, "tags": ["arrows_counterclockwise"],
+           "title": {{ printf "ArgoCD: %s needs a sync" .app.metadata.name | toJson }},
+           "message": {{ printf "OutOfSync at %s" (.app.status.sync.revision | trunc 7) | toJson }},
+           "click": {{ printf "%s/applications/argocd/%s" .context.argocdUrl .app.metadata.name | toJson }}}
+
+  trigger.on-sync-failed: |
+    - when: app.status.operationState != nil and app.status.operationState.phase in ['Error', 'Failed']
+      send: [app-sync-failed]
+  trigger.on-health-degraded: |
+    - when: app.status.health.status == 'Degraded'
+      send: [app-health-degraded]
+  # Auto-sync apps pass through OutOfSync on every push; only the manually
+  # synced ones wait for a person.
+  trigger.on-needs-sync: |
+    - when: app.spec.syncPolicy?.automated == nil and app.status.sync.status == 'OutOfSync'
+      send: [app-needs-sync]
+
+  subscriptions: |
+    - recipients: [ntfy]
+      triggers: [on-sync-failed, on-health-degraded, on-needs-sync]
