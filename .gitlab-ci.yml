@@ -1,0 +1,131 @@
+---
+# =============================================================================
+# GitLab CI/CD pipeline for argo-apps (the ArgoCD GitOps repo).
+#
+# Runs on the homelab gitlab-runner (Docker executor binding the host docker
+# socket — tags:[docker]). CD is ArgoCD: every app auto-syncs from main,
+# independent of this pipeline.
+#
+# Quality is NATIVE per-tool jobs (fail-fast, individually gated), NOT a
+# pre-commit blob. pre-commit stays a LOCAL dev hook only — never run in CI.
+#
+# Shared jobs come from homelab/ci-components CI/CD COMPONENTS (included at
+# their major below). Every job runs on ci-base ($CI_IMAGE), which carries
+# helm, kustomize, kubeconform and the CRDs-catalog. validate:apps is
+# argo-only and stays inline.
+#
+# validate:apps fans out over CHANGED app dirs: GitLab's native rules:changes
+# gates the job (apps/** touched), then detect_apps.py ENUMERATES the changed
+# app dirs (a dynamic set native rules can't list) and validate_app.py runs
+# `kustomize build --enable-helm | kubeconform` per dir against the CRDs-catalog
+# baked into the CI image (no cluster access needed).
+#
+# Harbor auth: GitLab Harbor integration (group homelab) injects $HARBOR_*.
+# Secrets from HashiCorp Vault, which the components read with an id_tokens
+# login (protected branches only): signing with the Transit key
+# hashivault://cosign, the GitHub mirror token from kv/ci/github. NTFY_URL and
+# NTFY_TOKEN stay group CI/CD variables so failure alerts never depend on Vault.
+# =============================================================================
+
+default:
+  tags:
+    - docker
+  # Auto-cancel: superseded pipelines are killed on new commits (see
+  # workflow:auto_cancel). Side-effecting jobs opt back out below.
+  interruptible: true
+
+variables:
+  # Unpinned on purpose: the runner pulls latest on every job, so a ci-base
+  # rebuild needs no MR here.
+  CI_IMAGE: $HARBOR_HOST/homelab/ci-components/ci:latest
+  GIT_DEPTH: "50"
+
+stages:
+  - scan
+  - lint
+  - validate
+  - mirror
+
+workflow:
+  auto_cancel:
+    on_new_commit: interruptible
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "push"'
+    - when: never
+
+# -----------------------------------------------------------------------------
+# Shared CI/CD components (homelab/ci-components). Each reads this repo's own
+# .config/ rule files + .ci/sanitize/sanitize-config.yaml, and runs on
+# $CI_IMAGE, every component's image default.
+# -----------------------------------------------------------------------------
+include:
+  # Secret scan + per-tool lint (yaml/shell).
+  - component: $CI_SERVER_FQDN/homelab/ci-components/scan-secrets@8
+  - component: $CI_SERVER_FQDN/homelab/ci-components/lint-yaml@8
+  - component: $CI_SERVER_FQDN/homelab/ci-components/lint-shell@8
+
+  # pytest for detect_apps.py + validate_app.py (coverage floor in
+  # .ci/scripts/pytest.ini). pytest, pytest-cov and PyYAML come from ci-base.
+  - component: $CI_SERVER_FQDN/homelab/ci-components/test-ci-scripts@8
+    inputs:
+      stage: validate
+
+  # Failure alert for main pipelines (ntfy topic ci).
+  - component: $CI_SERVER_FQDN/homelab/ci-components/notify-ntfy@8
+  # GitHub portfolio mirror (ci-base carries the /opt/ci publish tooling).
+  - component: $CI_SERVER_FQDN/homelab/ci-components/mirror-github@8
+    inputs:
+      repo_name: argo-apps
+
+# -----------------------------------------------------------------------------
+# Validate changed ArgoCD apps: kustomize build --enable-helm | kubeconform,
+# per changed app dir. Native rules:changes gates the job; detect_apps.py
+# enumerates the changed dirs (dynamic set); validate_app.py loops. No cluster:
+# kubeconform uses the CRDs-catalog baked into ci-base at /opt/crds-catalog.
+# Argo-only, inline.
+# -----------------------------------------------------------------------------
+validate:apps:
+  stage: validate
+  image: $CI_IMAGE
+  timeout: 15m
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes: &apps-changes
+        - apps/**/*
+        - .ci/scripts/detect_apps.py
+        - .ci/scripts/validate_app.py
+    - if: '$CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "push"'
+      changes: *apps-changes
+  script:
+    - git config --global --add safe.directory "$CI_PROJECT_DIR"
+    - python3 .ci/scripts/detect_apps.py --output changed-apps.json
+    - cat changed-apps.json
+    - |
+      set -eu
+      count="$(jq 'length' changed-apps.json)"
+      if [ "$count" -eq 0 ]; then
+        echo "no changed apps to validate"; exit 0
+      fi
+      rc=0
+      for d in $(jq -r '.[]' changed-apps.json); do
+        echo "=== validate $d ==="
+        python3 .ci/scripts/validate_app.py "$d" || rc=1
+      done
+      exit $rc
+
+# The bootstrap layer (root Application, ApplicationSet) rendered and checked
+# against the ApplicationSet CRD schema. An invalid field here breaks app
+# generation for every app at once, and validate:apps never looks at argocd/.
+validate:argocd:
+  stage: validate
+  image: $CI_IMAGE
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes: &argocd-changes
+        - argocd/**/*
+    - if: '$CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "push"'
+      changes: *argocd-changes
+  script:
+    - python3 .ci/scripts/validate_app.py argocd

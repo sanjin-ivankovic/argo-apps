@@ -1,0 +1,37 @@
+---
+# Metrics and alert for the Cloudflare tunnel (apps/infra/cloudflared). They
+# live here because this app installs the CRDs.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: cloudflared
+spec:
+  namespaceSelector:
+    matchNames:
+      - cloudflared
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: cloudflared
+  podMetricsEndpoints:
+    - port: metrics
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: homelab-cloudflared
+spec:
+  groups:
+    - name: homelab-cloudflared
+      rules:
+        # Without a connection the liveness probe restarts the pod, so the
+        # metric is missing as often as it is 0. vector(0) covers both.
+        - alert: CloudflareTunnelDown
+          expr: (sum(cloudflared_tunnel_ha_connections) or vector(0)) == 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "The Cloudflare tunnel has no connection; the public apps are unreachable from outside"
+            description: >-
+              Check the internet uplink and the cloudflared pod's log in the
+              cloudflared namespace. The apps still work on the LAN.

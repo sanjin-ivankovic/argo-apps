@@ -1,0 +1,100 @@
+# LOCAL developer hooks only. CI does NOT run pre-commit — the equivalent
+# checks run as native jobs in .gitlab-ci.yml (scan:secrets, lint:yaml/shell,
+# validate:apps, test:ci-scripts). Markdown and commit-message checks run only
+# here. Run `make setup` (or `pre-commit install`) locally for fast feedback.
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+        # --allow-multiple-documents: k8s manifests use multi-doc YAML
+        #   (--- separators); without this, check-yaml fails on them.
+        # --unsafe: parse syntax only, don't construct Python objects.
+        #   Required for blueprints that use Symfony-style custom tags
+        #   !Find / !Format / !Context
+        #   that check-yaml otherwise rejects ("could not determine a
+        #   constructor"). Trade-off: --unsafe is repo-wide, so it only
+        #   validates YAML *syntax* (not that docs load) everywhere — the
+        #   yamllint hook below still does the deeper structural checks.
+        args: ['--allow-multiple-documents', '--unsafe']
+        # Excludes:
+        #   argocd/apps-set.yaml — goTemplate manifest whose
+        #     {{- if }}/{{- range }} directives sit at the YAML structural
+        #     level (the ApplicationSet controller renders them before parse),
+        #     so even --unsafe fails.
+        #   .archive/ — frozen legacy content, not lint-enforced (yamllint skips
+        #     it too; gitleaks still scans it for secrets).
+        #   apps/*/*/charts/ — vendored Helm charts; their templates are not
+        #     YAML until rendered (yamllint ignores **/charts/* for the same
+        #     reason; validate_app.py checks the rendered output).
+        exclude: '^(argocd/apps-set\.yaml$|\.archive/|apps/[^/]+/[^/]+/charts/)'
+      - id: check-added-large-files
+        # Block accidentally committing big blobs (vendored binaries, dumps).
+        # 500kb is comfortably above our largest legit file.
+        args: ['--maxkb=500']
+      - id: check-merge-conflict
+      - id: detect-private-key
+      # Catch filenames that collide on case-insensitive filesystems
+      # (macOS/Windows) — silent data loss on checkout otherwise.
+      - id: check-case-conflict
+      # Normalize to LF; a CRLF sneaking in breaks shell scripts + diffs.
+      - id: mixed-line-ending
+        args: ['--fix=lf']
+      # A non-executable script (or executable non-script) is a latent bug.
+      # Exclude vendored .claude/ skill docs (we don't manage their perms;
+      # overwritten on plugin update) and .archive/ (frozen legacy scripts).
+      - id: check-executables-have-shebangs
+        exclude: '^(\.claude/|\.archive/)'
+      - id: check-shebang-scripts-are-executable
+        exclude: '^(\.claude/|\.archive/)'
+      # Validate JSON syntax (renovate.json, kubeconform schemas, etc.).
+      - id: check-json
+
+  - repo: https://github.com/adrienverge/yamllint
+    rev: v1.38.0
+    hooks:
+      - id: yamllint
+        # -c: centralize rules in .config/ (shared with CI + the VS Code
+        #   yamllint extension) instead of a root .yamllint.
+        args: ['-c', '.config/.yamllint']
+
+  - repo: https://github.com/DavidAnson/markdownlint-cli2
+    rev: v0.25.0
+    hooks:
+      - id: markdownlint-cli2
+        # --config: same .config/ file the VS Code markdownlint extension
+        #   uses (see .vscode/settings.json) — one rule set, editor + CI.
+        args: ['--config', '.config/.markdownlint-cli2.jsonc']
+
+  - repo: https://github.com/compilerla/conventional-pre-commit
+    rev: v4.5.0
+    hooks:
+      - id: conventional-pre-commit
+        # commit-msg stage: validates the commit MESSAGE, not files; runs
+        #   on `git commit`, and `pre-commit run --all-files` skips it.
+        stages: [commit-msg]
+        # Positional args = the allowed Conventional Commit types. Mirrors
+        #   the types the git-commit skill emits.
+        args: ['feat', 'fix', 'docs', 'refactor', 'chore', 'test', 'ci', 'build']
+
+  # Local system hooks call the installed gitleaks and shellcheck: the
+  # upstream gitleaks hook compiles from source (`language: golang`) and
+  # shellcheck-precommit needs a Docker daemon (`language: docker_image`).
+  - repo: local
+    hooks:
+      - id: gitleaks
+        name: gitleaks (system)
+        # Scans only the staged diff; the CI scan:secrets job scans the
+        # history. `gitleaks dir` would also scan gitignored files.
+        entry: gitleaks git --pre-commit --staged --redact --verbose --config .config/.gitleaks.toml --gitleaks-ignore-path .config/.gitleaksignore --exit-code 1
+        language: system
+        pass_filenames: false
+      - id: shellcheck
+        name: shellcheck (system)
+        entry: shellcheck --rcfile=.config/.shellcheckrc
+        language: system
+        types: [shell]
+        # .archive/ holds frozen legacy scripts — not lint-enforced.
+        exclude: '^\.archive/'

@@ -1,0 +1,19 @@
+---
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: external-secrets
+
+helmCharts:
+  - name: external-secrets
+    repo: https://charts.external-secrets.io
+    version: 3.0.0
+    # Names the service account `external-secrets`, which the Vault role `eso`
+    # is bound to (proxmox-infra terraform/vault).
+    releaseName: external-secrets
+    namespace: external-secrets
+    valuesFile: values.yaml
+
+resources:
+  - auth-delegator.yaml
+  - cluster-secret-store.yaml

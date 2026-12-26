@@ -1,0 +1,7 @@
+---
+# Application metadata consumed by argocd/apps-set.yaml (git files generator).
+# Holds the PriorityClasses and the cluster-level RBAC (node-reader, and the
+# mcp-reader identity of the homelab MCP servers). No destination namespace:
+# the two namespaced mcp-reader objects name kube-system themselves.
+syncWave: "-1"
+createNamespace: false

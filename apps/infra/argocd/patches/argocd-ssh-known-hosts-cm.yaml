@@ -1,0 +1,12 @@
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argocd-ssh-known-hosts-cm
+  namespace: argocd
+data:
+  ssh_known_hosts: |
+    # Every Application and repository credential uses source.example.com only.
+    source.example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBcQLyqw0YMf65D5B2BQx/F7jYetHTbU8stMBIamO8UT
+    source.example.com ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBK3+OxcWi7UkjSYl+hIM5SyBQnMkuY5qNSodKo/ERMm01BCw0imkJsUj9hhs38webj7rJ8byOdPit2YaKbMcQQI=
+    source.example.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCwrvqfD/AUxecZE1YFlJPHj7Xi4wN19B5dTsjkFaMg2/kiaj/mpVuYsuym5+dq3Gf5imuS1N9V1vQqZ4tbZCSVP6c5ytG9PCuEWu9a3vXM3XrPDQS9n3ZX/kp+FFie+mczhSnYlsIFjfVpG4gty1s2wkhqAEnTD3Y0ex139tkjxAeizOcaKAM8Ahj6ZpOYFm8OItSOP4q7QWrOcj2eAfl/oDeLWQL6lXYucaKg3J66wb7U4rHHynDpEqkQEwJnCF7zmSGTRl3pOJHD9UgHacw0bF/pEOJUCX+EQHhtolqn1ZCXzUf4uLcyuLy78brpZVmavT0P6iVygLHKqTbHGBnVLbrMYil6xwZbA+3TALnFwwgpoqBZcIvmPIitcO4giDt18dvkWh+BNm2SGUHjyUMi/gPc855Ewi6DOecCFujgx7BDdfyp/UQ50Okj683hLDaBtXYA34bKQqmyGjDc0+yKlw5QJ9vzErNLKxK44ZhhXG/KkgJ1XoMuyORTlZXEPnc=
