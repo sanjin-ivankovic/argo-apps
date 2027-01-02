@@ -1,0 +1,577 @@
+---
+# Alerts for the Proxmox LXC hosts (scrapeconfig-hosts.yaml) and for the
+# Talos etcd backup, which runs on semaphore and is invisible to the cluster.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: homelab-hosts
+spec:
+  groups:
+    - name: homelab-hosts
+      rules:
+        - alert: HostExporterDown
+          expr: up{job=~"lxc-node|lxc-cadvisor"} == 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "{{ $labels.job }} on {{ $labels.instance }} is unreachable"
+            description: >-
+              The host is down, the agent stopped (systemctl status
+              node_exporter or cadvisor), or the UniFi rule for Core hosts is
+              missing.
+
+        # Every LXC tagged docker runs the agent, so one Proxmox knows and
+        # Prometheus does not scrape is missing from scrapeconfig-hosts.yaml.
+        # The hour covers a new host between its creation and the merge.
+        - alert: HostNotMonitored
+          expr: |
+            pve_guest_info{type="lxc",template="0",tags=~"(.*;)?docker(;.*)?"}
+              unless on (name)
+              label_replace(up{job="lxc-node"}, "name", "$1", "instance", "(.+)")
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.name }} is not monitored"
+            description: >-
+              Proxmox has the LXC, but Prometheus does not scrape it, so no
+              host alert covers it. Run make scrape-hosts in argo-apps and
+              merge the change.
+
+        - alert: HostRootDiskLow
+          expr: |
+            node_filesystem_avail_bytes{job="lxc-node",mountpoint="/"}
+              / node_filesystem_size_bytes{job="lxc-node",mountpoint="/"} < 0.10
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.instance }} root disk below 10% free"
+            description: "{{ $value | humanizePercentage }} free on /."
+
+        - alert: HostRootDiskCritical
+          expr: |
+            node_filesystem_avail_bytes{job="lxc-node",mountpoint="/"}
+              / node_filesystem_size_bytes{job="lxc-node",mountpoint="/"} < 0.05
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "{{ $labels.instance }} root disk below 5% free"
+            description: "{{ $value | humanizePercentage }} free on /."
+
+        - alert: HostMemoryLow
+          expr: |
+            node_memory_MemAvailable_bytes{job="lxc-node"}
+              / node_memory_MemTotal_bytes{job="lxc-node"} < 0.10
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.instance }} below 10% memory available"
+            description: "{{ $value | humanizePercentage }} of the LXC memory limit is available."
+
+        - alert: HostSystemdUnitFailed
+          expr: node_systemd_unit_state{job="lxc-node",state="failed"} == 1
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.name }} failed on {{ $labels.instance }}"
+
+        - alert: HostContainerRestarting
+          expr: |
+            changes(container_start_time_seconds{job="lxc-cadvisor",name!=""}[30m]) > 2
+          labels:
+            severity: warning
+          annotations:
+            summary: "Container {{ $labels.name }} on {{ $labels.instance }} restarted {{ $value }} times in 30m"
+
+        # The failure message of a pipeline is a job on this runner too, so
+        # without it pipelines stop silently. An idle runner asks GitLab for
+        # work every few seconds and receives 170 B/s or more; a runner that is
+        # gone, hung or cut off receives next to nothing.
+        - alert: GitLabRunnerNotPolling
+          expr: |
+            up{job="lxc-cadvisor",instance="gitlab-runner"} == 1
+              unless on (instance)
+              sum by (instance) (
+                rate(container_network_receive_bytes_total{job="lxc-cadvisor",instance="gitlab-runner",name="gitlab-runner"}[10m])
+              ) > 50
+          for: 15m
+          labels:
+            severity: critical
+          annotations:
+            summary: "The GitLab runner gets no answer from GitLab; no pipeline runs"
+            description: >-
+              The host is up, but the gitlab-runner container is gone, hung or
+              cannot reach GitLab. Check that GitLab answers, then docker ps
+              and docker logs gitlab-runner on the host.
+
+    - name: log-shipping
+      rules:
+        - alert: LogShipperDown
+          expr: up{job="lxc-alloy"} == 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Alloy on {{ $labels.instance }} is not running; its logs are not reaching Loki"
+            description: "systemctl status alloy on the host (proxmox-infra monitoring_agent role)."
+
+        # A batch Loki rejects with a 5xx is retried, and blocks everything
+        # queued behind it until it succeeds or runs out of retries.
+        - alert: LogShipperPushFailing
+          expr: |
+            sum by (job, instance) (
+              increase(loki_write_request_duration_seconds_count{status_code=~"5.."}[15m])
+            ) > 5
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.instance }} ({{ $labels.job }}) keeps getting 5xx from Loki"
+            description: >-
+              Its queue is likely stalled. Check the Alloy log for "error
+              sending batch" and the Loki pod log for the matching push error.
+
+        - alert: LogShipperDroppingEntries
+          expr: |
+            sum by (job, instance, reason) (
+              increase(loki_write_dropped_entries_total[30m])
+            ) > 100
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.instance }} ({{ $labels.job }}) dropped {{ $value | humanize }} log entries in 30m"
+            description: "Reason: {{ $labels.reason }}."
+
+    - name: proxmox
+      rules:
+        - alert: PveExporterDown
+          expr: up{job="pve-exporter"} == 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: pve-exporter cannot reach the Proxmox API
+            description: >-
+              Check the pve-exporter pod logs, the pve-exporter@pve!prometheus
+              token on pve and the UniFi rule servers_mgmt_pve_exporter.
+
+        - alert: PveGuestNotRunning
+          expr: |
+            pve_up{job="pve-exporter",id=~"(lxc|qemu)/.*"} == 0
+              and on (id) pve_onboot_status{job="pve-exporter"} == 1
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "{{ $labels.id }} is set to start on boot but is not running"
+
+        - alert: PveStorageFull
+          expr: |
+            pve_disk_usage_bytes{job="pve-exporter",id=~"storage/.*"}
+              / pve_disk_size_bytes{job="pve-exporter",id=~"storage/.*"} > 0.90
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.id }} is over 90% full"
+
+        - alert: PveDiskExporterDown
+          expr: |
+            up{job="pve-disk-exporter"} == 0
+              or absent(pve_zfs_pool_info)
+              or absent(pve_disk_smart_info)
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: No disk or ZFS health data from the Proxmox node
+            description: >-
+              The disk alerts are blind. Check the pve-disk-exporter pod logs;
+              it uses the token and firewall path of pve-exporter.
+
+        # The pool has no mirror: a lost SSD loses every guest and both copies
+        # of every Longhorn volume. The disk alerts below are the only warning.
+        - alert: PveZfsPoolUnhealthy
+          expr: |
+            pve_zfs_pool_info{state!="ONLINE"}
+              or pve_zfs_pool_info{errors!="No known data errors"}
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "ZFS pool {{ $labels.pool }} on pve is {{ $labels.state }}"
+            description: "{{ $labels.errors }}. Run zpool status -v on pve; restore damaged guests from PBS."
+
+        - alert: PveZfsDeviceErrors
+          expr: |
+            pve_zfs_device_read_errors + pve_zfs_device_write_errors
+              + pve_zfs_device_checksum_errors > 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "ZFS counted {{ $value }} errors on an SSD of pve"
+            description: >-
+              {{ $labels.device }}. Check that last night's backups are good,
+              then zpool status -v and smartctl -a on pve. The count stays
+              until zpool clear or a reboot.
+
+        - alert: PveDiskUnhealthy
+          expr: pve_disk_smart_info{health!~"PASSED|OK"}
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "{{ $labels.model }} in pve reports SMART health {{ $labels.health }}"
+            description: "{{ $labels.device }}. Check that last night's backups are good and replace the disk."
+
+        - alert: PveDiskWornOut
+          expr: pve_disk_life_remaining_percent < 20
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.model }} in pve has {{ $value }}% of its rated life left"
+            description: "{{ $labels.device }}. Plan the replacement; the pool has no mirror."
+
+        # PVE counts the ZFS ARC as used memory and the ARC shrinks under
+        # pressure, so the threshold sits above where ARC alone can push it.
+        - alert: PveNodeMemoryHigh
+          expr: |
+            pve_memory_usage_bytes{job="pve-exporter",id=~"node/.*"}
+              / pve_memory_size_bytes{job="pve-exporter",id=~"node/.*"} > 0.95
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.id }} memory is over 95% used"
+            description: >-
+              Includes the ZFS ARC. Check guest memory in the Proxmox via
+              Prometheus dashboard before resizing anything.
+
+    # Metrics from the longhorn and cert-manager ServiceMonitors.
+    - name: longhorn
+      rules:
+        # longhorn_volume_robustness is one 0/1 series per state label
+        # (healthy, degraded, faulted, unknown), not a single enum value.
+        - alert: LonghornVolumeDegraded
+          expr: longhorn_volume_robustness{state="degraded"} == 1
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Longhorn volume {{ $labels.volume }} ({{ $labels.pvc_namespace }}/{{ $labels.pvc }}) is degraded"
+            description: A replica is missing or rebuilding; check https://longhorn.example.com.
+
+        - alert: LonghornVolumeFaulted
+          expr: longhorn_volume_robustness{state="faulted"} == 1
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Longhorn volume {{ $labels.volume }} ({{ $labels.pvc_namespace }}/{{ $labels.pvc }}) is faulted"
+            description: No healthy replica; the workload using it cannot read or write.
+
+        # The disk also holds the container images. The kubelet deletes unused
+        # ones from 60% (proxmox-infra ansible/talos/patches/worker.yaml), so
+        # 70% means that cleanup does not keep up or the volumes have grown.
+        - alert: LonghornDiskFilling
+          expr: longhorn_disk_usage_bytes / longhorn_disk_capacity_bytes > 0.70
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "Longhorn disk on {{ $labels.node }} is {{ $value | humanizePercentage }} full"
+            description: >-
+              At 75% Longhorn places no new replicas on it. Compare the image
+              store (kubelet stats/summary, runtime.imageFs) with the volumes.
+
+        - alert: LonghornDiskNotSchedulable
+          expr: longhorn_disk_status{condition="schedulable"} == 0
+          for: 30m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Longhorn places no replicas on {{ $labels.node }}"
+            description: >-
+              New volumes and replica rebuilds on this worker fail. Usually less
+              than 25% of the disk is free; check https://longhorn.example.com.
+
+    - name: certificates
+      rules:
+        # cert-manager renews 30 days ahead, so under 14 days means renewal
+        # has been failing for two weeks.
+        - alert: CertificateExpiringSoon
+          expr: certmanager_certificate_expiration_timestamp_seconds - time() < 14 * 86400
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "Certificate {{ $labels.namespace }}/{{ $labels.name }} expires in {{ $value | humanizeDuration }}"
+            description: Renewal is failing; check the Certificate and its Order and Challenge in cert-manager.
+
+        - alert: CertificateNotReady
+          expr: certmanager_certificate_ready_status{condition="False"} == 1
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Certificate {{ $labels.namespace }}/{{ $labels.name }} is not Ready"
+
+    # vault_probe_* come from the vault-probe timer on the vault host
+    # (proxmox-infra role hashicorp_vault), via node_exporter. Every restart
+    # seals Vault; unseal by hand (proxmox-infra docs/VAULT.md).
+    - name: vault
+      rules:
+        - alert: VaultSealed
+          expr: vault_probe_up{job="lxc-node"} == 1 and vault_probe_sealed{job="lxc-node"} == 1
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: Vault is sealed
+            description: >-
+              Nothing can read secrets until it is unsealed with 2 of the 3
+              keys in Bitwarden: vault operator unseal (proxmox-infra
+              docs/VAULT.md).
+
+        - alert: VaultDown
+          expr: vault_probe_up{job="lxc-node"} == 0
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: Vault does not answer on the vault host
+            description: >-
+              The vault container is stopped or crash-looping. Check
+              komodo_stack vault and docker logs vault on the host.
+
+        - alert: VaultProbeMissing
+          expr: |
+            absent(vault_probe_up{job="lxc-node"})
+              or time() - node_textfile_mtime_seconds{job="lxc-node",instance="vault",file=~".*vault_probe.prom"} > 600
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: The Vault probe metrics are missing or stale
+            description: >-
+              node_exporter on vault is down or vault-probe.timer stopped
+              (proxmox-infra role hashicorp_vault).
+
+        # vault-raft-snapshot.timer runs at 02:00 Europe/Berlin; 26h leaves
+        # room for a late run. It only updates the metric after a good
+        # snapshot, so a failing timer shows up here.
+        - alert: VaultSnapshotStale
+          expr: time() - vault_raft_snapshot_newest_timestamp_seconds{job="lxc-node"} > 26 * 3600
+          for: 10m
+          labels:
+            severity: critical
+          annotations:
+            summary: Newest Vault Raft snapshot is older than 26h
+            description: >-
+              journalctl -u vault-raft-snapshot.service on the vault host. A
+              sealed Vault or an expired AppRole SecretID both stop it.
+              Newest snapshot age: {{ $value | humanizeDuration }}.
+
+        - alert: VaultSnapshotMetricMissing
+          expr: absent(vault_raft_snapshot_newest_timestamp_seconds{job="lxc-node"})
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: The Vault snapshot age metric is missing
+            description: >-
+              node_exporter on vault is down, or vault-raft-snapshot.timer
+              (proxmox-infra role hashicorp_vault) never completed a run.
+
+        # lego renews 30 days ahead, so under 14 days means renewal has been
+        # failing for two weeks.
+        - alert: VaultCertExpiring
+          expr: vault_probe_tls_not_after_seconds{job="lxc-node"} - time() < 14 * 86400
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "Vault's certificate expires in {{ $value | humanizeDuration }}"
+            description: >-
+              Renewal is failing: journalctl -u lego-vault.service on the
+              vault host. 0 means the served certificate could not be read.
+
+    # security_updates_* come from the security-updates-state timer
+    # (proxmox-infra role security_updates) on semaphore and vault, the two
+    # hosts outside the weekly patch waves.
+    - name: security-updates
+      rules:
+        - alert: HostSecurityUpdatesPending
+          expr: security_updates_pending{job="lxc-node"} > 0
+          for: 3d
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.instance }} has {{ $value }} security updates waiting for 3 days"
+            description: >-
+              The daily unattended upgrade fails or holds them back. On the
+              host: sudo unattended-upgrade --dry-run --debug, and the log in
+              /var/log/unattended-upgrades/.
+
+        # absent() needs the exact series: one line per host. A new host has no
+        # refresh time until its first daily run, so this waits a day.
+        - alert: HostSecurityUpdatesUnknown
+          expr: |
+            time() - security_updates_lists_refreshed_timestamp_seconds{job="lxc-node"} > 3 * 86400
+              or time() - node_textfile_mtime_seconds{job="lxc-node",file=~".*security_updates.prom"} > 7200
+              or absent(security_updates_pending{job="lxc-node",instance="semaphore"})
+              or absent(security_updates_pending{job="lxc-node",instance="vault"})
+          for: 1d
+          labels:
+            severity: warning
+          annotations:
+            summary: "The security update state of {{ $labels.instance }} is missing or old"
+            description: >-
+              On the host, check apt-daily.timer and
+              security-updates-state.timer. make -C ansible security-updates
+              in proxmox-infra sets both up.
+
+        - alert: HostRebootRequired
+          expr: security_updates_reboot_required{job="lxc-node"} == 1
+          for: 1d
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.instance }} needs a reboot to finish an update"
+            description: >-
+              Reboot semaphore when no task is running. After a reboot of
+              vault, unseal it by hand (proxmox-infra docs/VAULT.md).
+
+    - name: host-backups
+      rules:
+        # backup_newest_timestamp_seconds comes from the backup-age timer
+        # (proxmox-infra monitoring_agent, monitoring_agent_backup_ages): the
+        # newest run directory holding the job's completion marker. bitwarden
+        # backs up at 02:00 Europe/Berlin; 26h leaves room for a late run.
+        - alert: HostBackupStale
+          expr: time() - backup_newest_timestamp_seconds{job="lxc-node"} > 26 * 3600
+          for: 10m
+          labels:
+            severity: critical
+          annotations:
+            summary: "{{ $labels.backup }} backup on {{ $labels.instance }} is older than 26h"
+            description: >-
+              The last run failed or did not run: read the backup container's
+              log in Loki ({job="lxc-docker", host="{{ $labels.instance }}"}).
+              Newest completed backup age: {{ $value | humanizeDuration }}.
+
+        # absent() needs the exact series: every backup added to
+        # monitoring_agent_backup_ages needs its own copy of this alert.
+        - alert: HostBackupMetricMissing
+          expr: absent(backup_newest_timestamp_seconds{job="lxc-node", backup="bitwarden"})
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: The bitwarden backup age metric is missing
+            description: >-
+              node_exporter on bitwarden is down or the backup-age timer
+              (proxmox-infra monitoring_agent role) stopped writing its
+              textfile.
+
+    - name: talos-etcd-backup
+      rules:
+        # The nightly Semaphore job "Talos: etcd Backup" runs at 02:00
+        # Europe/Berlin; 26h leaves room for a late run.
+        - alert: EtcdBackupStale
+          expr: time() - talos_etcd_backup_newest_timestamp_seconds{job="lxc-node"} > 26 * 3600
+          for: 10m
+          labels:
+            severity: critical
+          annotations:
+            summary: Newest Talos etcd snapshot is older than 26h
+            description: >-
+              Check the Semaphore task "Talos: etcd Backup" in project
+              proxmox-infra. Newest snapshot age: {{ $value | humanizeDuration }}.
+
+        - alert: EtcdBackupMetricMissing
+          expr: |
+            absent(talos_etcd_backup_newest_timestamp_seconds{job="lxc-node"})
+              or absent(talos_etcd_backup_config_expiry_timestamp_seconds{job="lxc-node"})
+              or absent(talos_pinned_version_info{job="lxc-node"})
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: An etcd backup metric is missing
+            description: >-
+              node_exporter on semaphore is down or the etcd-backup-age timer
+              (proxmox-infra monitoring_agent role) stopped writing its
+              textfile. The expiry and the pinned versions come from the
+              backup playbook's talos-state.prom.
+
+        - alert: TalosEtcdBackupConfigExpiring
+          expr: talos_etcd_backup_config_expiry_timestamp_seconds{job="lxc-node"} - time() < 30 * 86400
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "The etcd backup talosconfig expires in {{ $value | humanizeDuration }}"
+            description: >-
+              Re-issue it with make -C ansible/talos restricted-configs
+              (proxmox-infra) and store it with the vault kv patch command it
+              prints. After the expiry the nightly etcd backup fails.
+
+    # All etcd members share the Proxmox host's ZFS pool with the workers, so
+    # 16-32 ms is normal here. The chart's own etcdHighFsyncDurations starts at
+    # 500 ms, long after the API server has become slow.
+    - name: etcd-disk
+      rules:
+        - alert: EtcdDiskSlow
+          expr: |
+            histogram_quantile(0.99,
+              sum by (instance, le) (rate(etcd_disk_wal_fsync_duration_seconds_bucket[10m]))
+            ) > 0.1
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: "etcd on {{ $labels.instance }} waits {{ $value | humanizeDuration }} for its disk"
+            description: |-
+              The slowest 1% of etcd log writes took over 100 ms for 30 minutes;
+              16-32 ms is normal. Look for what else writes to the Proxmox pool:
+              backups, PBS verify, a scrub, a Longhorn rebuild.
+
+    # A merged Renovate MR changes only the pin; the upgrade is run by hand.
+    # The pin metric is refreshed by the nightly etcd backup.
+    - name: talos-versions
+      rules:
+        - alert: TalosUpgradePending
+          expr: |
+            count by (version) (label_replace(kube_node_info, "version", "$1", "os_image", "Talos \\((.+)\\)"))
+              and on () talos_pinned_version_info
+              unless on (version) label_replace(talos_pinned_version_info, "version", "$1", "talos", "(.+)")
+          for: 3d
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $value }} nodes run Talos {{ $labels.version }}, not the pinned version"
+            description: >-
+              Run make -C ansible/talos upgrade in proxmox-infra, or revert the
+              talos_version pin.
+
+        - alert: KubernetesUpgradePending
+          expr: |
+            count by (version) (label_replace(kube_node_info, "version", "$1", "kubelet_version", "(.+)"))
+              and on () talos_pinned_version_info
+              unless on (version) label_replace(talos_pinned_version_info, "version", "$1", "kubernetes", "(.+)")
+          for: 3d
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $value }} nodes run Kubernetes {{ $labels.version }}, not the pinned version"
+            description: >-
+              Run make -C ansible/talos upgrade-k8s in proxmox-infra (Talos
+              first when both move), or correct the kubernetes_version pin.

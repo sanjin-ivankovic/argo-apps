@@ -1,0 +1,29 @@
+---
+# Application metadata consumed by argocd/apps-set.yaml (git files generator).
+# Wave 5 — depends on postgresql + valkey (data tier, wave 4), cert-manager,
+# traefik. The chart generates a new internal TLS cert on every render, so
+# ignoreDifferences masks that cert and the checksum annotations that hash it.
+namespace: harbor
+syncWave: "5"
+createNamespace: true
+ignoreDifferences:
+  - kind: Secret
+    name: harbor-core
+    jsonPointers:
+      - /data/tls.crt
+      - /data/tls.key
+  - group: apps
+    kind: Deployment
+    name: harbor-core
+    jsonPointers:
+      - /spec/template/metadata/annotations/checksum~1secret
+  - group: apps
+    kind: Deployment
+    name: harbor-jobservice
+    jsonPointers:
+      - /spec/template/metadata/annotations/checksum~1secret-core
+  - group: apps
+    kind: Deployment
+    name: harbor-registry
+    jsonPointers:
+      - /spec/template/metadata/annotations/checksum~1secret-core

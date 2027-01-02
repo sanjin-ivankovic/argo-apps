@@ -1,0 +1,70 @@
+---
+# ============================================================================
+# Cloudflared Configuration
+# Helm Chart: cloudflared (homelab custom chart)
+# Purpose: Cloudflare Tunnel client — exposes selected services to the public
+#          internet over an outbound tunnel (no inbound ports opened).
+# ============================================================================
+
+# ============================================================================
+# Deployment Configuration
+# ============================================================================
+
+replicaCount: 1
+
+# Zero-downtime rolling update: add a pod before removing one.
+updateStrategy:
+  type: RollingUpdate
+  rollingUpdate:
+    maxSurge: 1
+    maxUnavailable: 0
+
+# ============================================================================
+# Node Placement
+# ============================================================================
+
+priorityClassName: normal-priority
+
+# Schedule on worker nodes.
+affinity:
+  nodeAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: node-role.kubernetes.io/worker
+              operator: Exists
+
+# ============================================================================
+# Resource Management
+# ============================================================================
+
+resources:
+  limits:
+    cpu: 100m
+    memory: 128Mi
+  requests:
+    cpu: 50m
+    memory: 64Mi
+
+# ============================================================================
+# Logging Configuration
+# ============================================================================
+
+# Log level: debug, info, warn, error, fatal.
+logLevel: info
+
+# ============================================================================
+# Managed Tunnel Configuration (Cloudflare Zero Trust)
+# ============================================================================
+
+# Tunnel defined in the Cloudflare Zero Trust dashboard. The tunnel token is
+# supplied via the ExternalSecret cloudflared-tunnel-token (Vault).
+managed:
+  existingSecret: "cloudflared-tunnel-token"
+
+# ============================================================================
+# Metrics & Monitoring
+# ============================================================================
+
+metrics:
+  enabled: false

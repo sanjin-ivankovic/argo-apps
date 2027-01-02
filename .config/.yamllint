@@ -1,0 +1,62 @@
+---
+yaml-files:
+  - "*.yaml"
+  - "*.yml"
+  - ".yamllint"
+
+rules:
+  anchors: enable
+  braces: enable
+  brackets: enable
+  colons: enable
+  commas: enable
+  comments:
+    level: warning
+    min-spaces-from-content: 1
+  comments-indentation:
+    level: warning
+  document-end: disable
+  document-start:
+    level: warning
+  empty-lines: enable
+  empty-values: disable
+  float-values: disable
+  hyphens: enable
+  indentation: enable
+  key-duplicates: enable
+  key-ordering: disable
+  line-length:
+    level: warning
+    allow-non-breakable-words: true
+    allow-non-breakable-inline-mappings: true
+  new-line-at-end-of-file: enable
+  new-lines: enable
+  octal-values: disable
+  quoted-strings: disable
+  trailing-spaces: enable
+  truthy:
+    level: warning
+
+ignore: |
+  # Ignore archived content (frozen historical reference — not lint-enforced)
+  .archive/**
+  # CRD catalog that make crds-catalog downloads
+  .cache/
+  # ExternalSecrets: the Vault path comments run past the line limit
+  **/secrets/**/*secret*.yaml
+  # Ignore Helm charts (their templates are not valid YAML)
+  **/charts/*
+  # Ignore SSH known hosts ConfigMaps (contain long SSH public keys)
+  **/*ssh-known-hosts*.yaml
+  # Ignore Helm values files — they often contain helm template
+  # syntax (`{{ .Values... }}`) that yamllint can't parse and
+  # vendored upstream values with non-conforming spacing.
+  apps/**/values.yaml
+  # Ignore the ApplicationSet — it is a goTemplate manifest whose
+  # `{{- if }}` / `{{- range }}` directives sit at the YAML structural
+  # level (the ApplicationSet controller renders them before the result
+  # is parsed as YAML), so yamllint cannot parse the source.
+  argocd/apps-set.yaml
+  # Ignore the ArgoCD kustomizations.
+  argocd/kustomization.yaml
+  apps/infra/argocd/kustomization.yaml

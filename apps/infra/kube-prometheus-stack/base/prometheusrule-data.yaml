@@ -1,0 +1,81 @@
+---
+# Database backups and Vault-backed Secrets inside the cluster. A failed job
+# is covered by the chart's KubeJobFailed; these catch a backup that never ran.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: homelab-data
+spec:
+  groups:
+    - name: database-backups
+      rules:
+        # Both CronJobs run nightly; 26h leaves room for a late run.
+        - alert: DatabaseBackupStale
+          expr: |
+            time() - kube_cronjob_status_last_successful_time{cronjob=~"postgresql-backup|valkey-primary-backup"} > 26 * 3600
+          for: 10m
+          labels:
+            severity: critical
+          annotations:
+            summary: "{{ $labels.cronjob }} has not succeeded for {{ $value | humanizeDuration }}"
+            description: >-
+              Check the CronJob in namespace {{ $labels.namespace }}: suspended,
+              failing, or its pod cannot mount the backup volume.
+
+        # absent() needs the exact series, so each CronJob has its own.
+        - alert: DatabaseBackupMetricMissing
+          expr: |
+            absent(kube_cronjob_status_last_successful_time{cronjob="postgresql-backup"})
+              or absent(kube_cronjob_status_last_successful_time{cronjob="valkey-primary-backup"})
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.cronjob }} has no recorded successful run"
+            description: >-
+              The CronJob is gone or has never succeeded, or kube-state-metrics
+              is down.
+
+        # Weekly CronJobs, so 8 days. Before the first success the age counts
+        # from the creation of the CronJob.
+        - alert: RestoreTestStale
+          expr: |
+            time() - (
+              kube_cronjob_status_last_successful_time{cronjob=~"postgresql-restore-test|valkey-primary-restore-test"}
+                or kube_cronjob_created{cronjob=~"postgresql-restore-test|valkey-primary-restore-test"}
+            ) > 8 * 86400
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.cronjob }} has not succeeded for {{ $value | humanizeDuration }}"
+            description: >-
+              The newest backup may not be restorable. Read the log of the last
+              job in namespace {{ $labels.namespace }}.
+
+    - name: external-secrets
+      rules:
+        - alert: SecretStoreNotReady
+          expr: clustersecretstore_status_condition{condition="Ready", status="False"} == 1
+          for: 15m
+          labels:
+            severity: critical
+          annotations:
+            summary: "ClusterSecretStore {{ $labels.name }} is not Ready"
+            description: >-
+              No Secret refreshes until it recovers. Vault is sealed or down,
+              or the operator's kubernetes login is refused.
+
+        # Silent while the store itself is down: every ExternalSecret fails then.
+        - alert: ExternalSecretNotReady
+          expr: |
+            externalsecret_status_condition{condition="Ready", status="False"} == 1
+              unless on () (clustersecretstore_status_condition{condition="Ready", status="False"} == 1)
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: "ExternalSecret {{ $labels.exported_namespace }}/{{ $labels.name }} is not Ready"
+            description: >-
+              The Vault path or key it names is missing, or the policy does not
+              allow it. The existing Secret keeps its old value.

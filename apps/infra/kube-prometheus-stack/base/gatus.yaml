@@ -1,0 +1,46 @@
+---
+# Gatus and an ntfy of its own on Unraid report an outage of the Proxmox host,
+# Alertmanager or the main ntfy (proxmox-infra services/gatus). This is the
+# other direction: Prometheus reports when that pair is down.
+apiVersion: monitoring.coreos.com/v1alpha1
+kind: ScrapeConfig
+metadata:
+  name: gatus
+spec:
+  jobName: gatus
+  scrapeInterval: 60s
+  staticConfigs:
+    - labels: {zone: storage, instance: unraid}
+      targets: ["10.130.0.30:8085"]
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: homelab-gatus
+spec:
+  groups:
+    - name: gatus
+      rules:
+        - alert: GatusDown
+          expr: up{job="gatus"} == 0
+          for: 15m
+          labels:
+            severity: critical
+          annotations:
+            summary: Gatus on Unraid is unreachable
+            description: >-
+              An outage of the Proxmox host would go unreported. Unraid is
+              down, the Komodo stack gatus is not running, or the UniFi rule
+              servers_storage_unraid_apps lacks port 8085.
+
+        - alert: UnraidNtfyDown
+          expr: gatus_results_endpoint_success{name="ntfy-unraid"} == 0
+          for: 15m
+          labels:
+            severity: critical
+          annotations:
+            summary: The ntfy on Unraid is not healthy
+            description: >-
+              Gatus runs but cannot deliver, so an outage of the Proxmox host
+              would go unreported. Check the ntfy container of the Komodo
+              stack gatus.

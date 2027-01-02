@@ -1,0 +1,93 @@
+{{- if and .Values.backup.enabled .Values.restoreTest.enabled }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "valkey.fullname" . }}-restore-test
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "valkey.labels" . | nindent 4 }}
+spec:
+  schedule: {{ .Values.restoreTest.schedule | quote }}
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: {{ .Values.restoreTest.startingDeadlineSeconds }}
+  successfulJobsHistoryLimit: {{ .Values.restoreTest.successfulJobsHistoryLimit }}
+  failedJobsHistoryLimit: {{ .Values.restoreTest.failedJobsHistoryLimit }}
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: {{ .Values.restoreTest.activeDeadlineSeconds }}
+      template:
+        metadata:
+          labels:
+            {{- include "valkey.selectorLabels" . | nindent 12 }}
+            app.kubernetes.io/component: restore-test
+        spec:
+          enableServiceLinks: false
+          automountServiceAccountToken: false
+          restartPolicy: Never
+          {{- with .Values.priorityClassName }}
+          priorityClassName: {{ . }}
+          {{- end }}
+          {{- with .Values.podSecurityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          containers:
+            - name: restore-test
+              image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+              imagePullPolicy: {{ .Values.image.pullPolicy }}
+              command:
+                - /bin/bash
+                - -c
+                - |
+                  set -euo pipefail
+                  snapshot=$(ls -1t /backups/valkey-*.rdb.gz | head -n 1)
+                  echo "restoring ${snapshot} ($(du -h "${snapshot}" | cut -f1))"
+                  gunzip -c "${snapshot}" > /restore/dump.rdb
+                  # Loading verifies the RDB checksum; the server exits on a bad file.
+                  valkey-server --dir /restore --dbfilename dump.rdb --appendonly no --save "" \
+                    --port 0 --unixsocket /restore/valkey.sock --logfile /restore/server.log --daemonize yes
+                  for _ in $(seq 1 60); do
+                    [ "$(valkey-cli -s /restore/valkey.sock ping 2> /dev/null)" = "PONG" ] && break
+                    sleep 1
+                  done
+                  keyspace=$(valkey-cli -s /restore/valkey.sock info keyspace | grep '^db') || {
+                    echo "FAIL: the snapshot did not load, or holds no keys"
+                    cat /restore/server.log
+                    exit 1
+                  }
+                  echo "OK: ${keyspace}"
+              {{- with .Values.securityContext }}
+              securityContext:
+                {{- toYaml . | nindent 16 }}
+              {{- end }}
+              {{- with .Values.restoreTest.resources }}
+              resources:
+                {{- toYaml . | nindent 16 }}
+              {{- end }}
+              volumeMounts:
+                - name: backups
+                  mountPath: /backups
+                  readOnly: true
+                - name: restore
+                  mountPath: /restore
+          volumes:
+            - name: backups
+              persistentVolumeClaim:
+                claimName: {{ include "valkey.backupPvcName" . }}
+            - name: restore
+              emptyDir:
+                sizeLimit: {{ .Values.restoreTest.sizeLimit }}
+          {{- with .Values.nodeSelector }}
+          nodeSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.affinity }}
+          affinity:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.tolerations }}
+          tolerations:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+{{- end }}

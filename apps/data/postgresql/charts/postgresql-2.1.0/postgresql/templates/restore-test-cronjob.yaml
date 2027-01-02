@@ -1,0 +1,120 @@
+{{- if and .Values.backup.enabled .Values.restoreTest.enabled }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "postgresql.fullname" . }}-restore-test
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "postgresql.labels" . | nindent 4 }}
+spec:
+  schedule: {{ .Values.restoreTest.schedule | quote }}
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: {{ .Values.restoreTest.startingDeadlineSeconds }}
+  successfulJobsHistoryLimit: {{ .Values.restoreTest.successfulJobsHistoryLimit }}
+  failedJobsHistoryLimit: {{ .Values.restoreTest.failedJobsHistoryLimit }}
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: {{ .Values.restoreTest.activeDeadlineSeconds }}
+      template:
+        metadata:
+          labels:
+            {{- include "postgresql.selectorLabels" . | nindent 12 }}
+            app.kubernetes.io/component: restore-test
+        spec:
+          enableServiceLinks: false
+          automountServiceAccountToken: false
+          restartPolicy: Never
+          {{- with .Values.priorityClassName }}
+          priorityClassName: {{ . }}
+          {{- end }}
+          {{- with .Values.podSecurityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          containers:
+            - name: restore-test
+              image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+              imagePullPolicy: {{ .Values.image.pullPolicy }}
+              command:
+                - /bin/bash
+                - -c
+                - |
+                  set -euo pipefail
+                  dump=$(ls -1t /backups/pg_dumpall-*.sql.gz | head -n 1)
+                  echo "restoring ${dump} ($(du -h "${dump}" | cut -f1))"
+                  # psql accepts a dump that ends in the middle of a table.
+                  gunzip -c "${dump}" | tail -n 5 | grep 'cluster dump complete' > /dev/null || { echo "FAIL: the dump is truncated"; exit 1; }
+                  export PGDATA=/restore/pgdata PGHOST=/restore PGUSER=postgres PGDATABASE=postgres
+                  export PGOPTIONS="-c client_min_messages=warning"
+                  initdb --auth=trust --username="$PGUSER" {{ .Values.postgresql.initdbArgs }} > /dev/null
+                  pg_ctl start -w -l /restore/server.log \
+                    -o "-c listen_addresses='' -c unix_socket_directories=/restore -c fsync=off -c dynamic_shared_memory_type=mmap"
+                  trap 'pg_ctl stop -m immediate > /dev/null' EXIT
+                  # postgres runs the restore, so it can be neither dropped nor created.
+                  gunzip -c "${dump}" | sed -e '/^DROP ROLE IF EXISTS postgres;$/d' -e '/^CREATE ROLE postgres;$/d' \
+                    | psql -X -q -v ON_ERROR_STOP=1 -o /dev/null
+                  failed=0
+                  check() {
+                    tables=$(psql -X -At -d "$1" -c "SELECT count(*) FROM pg_stat_user_tables") || tables=0
+                    if [ "${tables}" -gt 0 ]; then echo "OK $1: ${tables} tables"; else echo "FAIL $1: missing or empty"; failed=1; fi
+                  }
+                  {{- range .Values.databases }}
+                  if [ -s "/db-names/{{ .secretName }}/name" ]; then
+                    check "$(cat "/db-names/{{ .secretName }}/name")"
+                  else
+                    echo "FAIL {{ .secretName }}: secret missing, or lacks {{ $.Values.databaseJob.secretKeys.database }}"
+                    failed=1
+                  fi
+                  {{- end }}
+                  exit "${failed}"
+              {{- with .Values.securityContext }}
+              securityContext:
+                {{- toYaml . | nindent 16 }}
+              {{- end }}
+              {{- with .Values.restoreTest.resources }}
+              resources:
+                {{- toYaml . | nindent 16 }}
+              {{- end }}
+              volumeMounts:
+                - name: backups
+                  mountPath: /backups
+                  readOnly: true
+                - name: restore
+                  mountPath: /restore
+                {{- range $i, $db := .Values.databases }}
+                - name: db-{{ $i }}
+                  mountPath: /db-names/{{ $db.secretName }}
+                  readOnly: true
+                {{- end }}
+          volumes:
+            - name: backups
+              persistentVolumeClaim:
+                claimName: {{ include "postgresql.backupPvcName" . }}
+            - name: restore
+              emptyDir:
+                sizeLimit: {{ .Values.restoreTest.sizeLimit }}
+            {{- range $i, $db := .Values.databases }}
+            # Only the database name is mounted, never the credentials.
+            - name: db-{{ $i }}
+              secret:
+                secretName: {{ required "databases[].secretName is required" $db.secretName }}
+                optional: true
+                defaultMode: 0440
+                items:
+                  - key: {{ $.Values.databaseJob.secretKeys.database }}
+                    path: name
+            {{- end }}
+          {{- with .Values.nodeSelector }}
+          nodeSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.affinity }}
+          affinity:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.tolerations }}
+          tolerations:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+{{- end }}

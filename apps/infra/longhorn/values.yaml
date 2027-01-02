@@ -1,0 +1,78 @@
+---
+# ============================================================================
+# Longhorn Configuration
+# Helm Chart: longhorn (Longhorn)
+# Purpose: Distributed block storage and the cluster's default StorageClass
+#          (2 replicas) for all PersistentVolumeClaims.
+# ============================================================================
+
+# ============================================================================
+# Components & Settings
+# ============================================================================
+
+# Requests only, sized from 7-day p95 usage: the scheduler scores a container
+# without requests as 100m CPU and 200Mi. Workloads whose values have no
+# resources key get theirs from patches/resources-patch.yaml.
+longhornManager:
+  resources:
+    requests:
+      cpu: 50m
+      memory: 256Mi
+
+longhornGlobalManager:
+  resources:
+    requests:
+      cpu: 10m
+      memory: 64Mi
+
+longhornUI:
+  # Homelab UI does not need HA; one replica is enough and frees a pod.
+  replicas: 1
+
+# Two copies, on two workers: every worker's disk sits on the same host SSDs, so
+# a third copy adds writes but no protection against a disk or host failure.
+# The count applies when a volume is created; an existing volume keeps its own
+# spec.numberOfReplicas. PostgreSQL and Valkey run with 3, set on their Longhorn
+# volumes, and need it set again if a volume is ever recreated.
+persistence:
+  defaultClassReplicaCount: 2
+
+# Nothing here tolerates the control-plane taint, so Longhorn runs on workers
+# only. Tolerating it would put instance-managers back on the CP, where they are
+# pinned per-node and cannot be selected away.
+defaultSettings:
+  # Storage placement: ONLY worker nodes hold Longhorn replicas/disks.
+  # Workers carry node.longhorn.io/create-default-disk=true (set natively via
+  # Talos machine.nodeLabels in proxmox-infra worker.yaml); with this setting,
+  # Longhorn auto-creates default disks ONLY on labeled nodes. Control-plane
+  # nodes get no disk and no replica process. Their VM disks still sit on the
+  # same Proxmox ZFS pool as the workers' disks, so replica I/O does compete
+  # with etcd fsync at the host level; the rebuild limit below bounds it.
+  createDefaultDiskLabeledNodes: true
+
+  # One rebuild per node. Every replica of every volume lands on the same two
+  # host SSDs, so parallel rebuilds after a node reboot saturate the pool:
+  # etcd fsync then takes seconds, Talos stops the apiserver, engines time out,
+  # and the rebuilds restart. The chart default is 5.
+  concurrentReplicaRebuildPerNodeLimit: 1
+
+  # Same count for volumes created in the Longhorn UI.
+  defaultReplicaCount: '{"v1":"2","v2":"2"}'
+
+  # Seconds an engine waits for a replica before it marks it failed; 30 is the
+  # maximum, the chart default is 8. All replicas share the host's disks, so a
+  # write burst slows every copy at once: at 8, volumes lose healthy replicas
+  # and the rebuilds add to the burst. A running engine keeps its old value
+  # until its volume is attached again.
+  engineReplicaTimeout: 30
+
+  # Reserve a smaller CPU floor per instance-manager. The chart default (12%)
+  # reserved ~2.5 cores cluster-wide that the scheduler treated as unavailable
+  # while actual instance-manager CPU use stays well under it. 5% keeps a floor
+  # for replica I/O while returning ~1.4 cores of allocatable to the cluster.
+  guaranteedInstanceManagerCPU: "5"
+
+# Scraped by kube-prometheus-stack (longhorn-backend /metrics).
+metrics:
+  serviceMonitor:
+    enabled: true

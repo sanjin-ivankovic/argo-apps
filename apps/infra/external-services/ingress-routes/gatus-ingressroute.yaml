@@ -1,0 +1,18 @@
+---
+# For daily use. In an outage this name is down with the Proxmox host; Gatus
+# then answers on http://10.130.0.30:8085. No login of its own.
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: gatus-ingressroute
+  namespace: traefik
+spec:
+  entryPoints:
+    - lan
+  routes:
+    - kind: Rule
+      match: Host(`gatus.example.com`)
+      services:
+        - kind: Service
+          name: gatus
+          port: 8085

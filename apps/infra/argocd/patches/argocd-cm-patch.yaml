@@ -1,0 +1,38 @@
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argocd-cm
+  namespace: argocd
+data:
+  kustomize.buildOptions: --enable-helm
+
+  # API-key-only account for the read-only homelab MCP server (no UI login).
+  # Its permissions come from argocd-rbac-cm: role:readonly.
+  accounts.mcp: apiKey
+
+  # Setting resource.exclusions replaces the list install.yaml ships, so this
+  # is that list (Argo CD v3.6.6) minus two kinds Argo CD has to manage:
+  # EndpointSlice (external-services) and Endpoints (kube-prometheus-stack's
+  # kube-etcd target), and minus the Cilium, Kyverno and Crossplane kinds that
+  # are not installed. Events and Leases stay excluded in code. Re-check it
+  # against install.yaml on every Argo CD upgrade.
+  resource.exclusions: |
+    - apiGroups:
+      - authentication.k8s.io
+      - authorization.k8s.io
+      kinds:
+      - SelfSubjectReview
+      - TokenReview
+      - LocalSubjectAccessReview
+      - SelfSubjectAccessReview
+      - SelfSubjectRulesReview
+      - SubjectAccessReview
+    - apiGroups:
+      - certificates.k8s.io
+      kinds:
+      - CertificateSigningRequest
+    - apiGroups:
+      - cert-manager.io
+      kinds:
+      - CertificateRequest

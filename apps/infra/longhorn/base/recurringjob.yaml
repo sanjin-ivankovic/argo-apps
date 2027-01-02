@@ -1,0 +1,20 @@
+---
+# A quick way back after a bad update: three daily snapshots of every volume,
+# inside the cluster. Not a backup, they are lost with the disks.
+# A volume joins the default group by itself. The Prometheus volume is kept
+# out by labels on its PVC (docs/INFRASTRUCTURE.md): it rewrites about 9 GiB a
+# day, and each snapshot would hold on to that on three workers.
+apiVersion: longhorn.io/v1beta2
+kind: RecurringJob
+metadata:
+  name: daily-snapshot
+spec:
+  task: snapshot
+  # UTC: Longhorn has no time zone field. Clear of the nightly etcd snapshot,
+  # the PBS run and the database dumps.
+  cron: "30 22 * * *"
+  retain: 3
+  # One volume at a time: all replicas share the Proxmox host's disks with etcd.
+  concurrency: 1
+  groups:
+    - default
